@@ -8,9 +8,16 @@ import { holidayFor } from './holidays.js';
 import { stats, renderChart, resetZoom } from './chart.js';
 import { ymd, addDays, weekStartOf, fmtWeek, fmtDate, fmtMin, fmtHM, WD_SHORT, escapeHtml, parseUserDuration, weekdayIndex } from './util.js';
 
-export const APP_VERSION = '1.9.0';
+export const APP_VERSION = '1.10.0';
 const FIRST_SYNC_FROM = null; // null = alle Mails im Ordner, egal wie alt
 const AUTO_SYNC_MIN = 20; // Minuten zwischen automatischen Abgleichen
+const INBOX_DAYS = 120; // Posteingang beim ersten Abgleich so weit zurück durchsuchen
+
+/** Family-Safety-Wochenbericht? (nur solche Mails aus dem Posteingang übernehmen) */
+function isFamilyReport(m) {
+  const from = `${m.from?.emailAddress?.address || ''} ${m.from?.emailAddress?.name || ''}`.toLowerCase();
+  return from.includes('familysafety@microsoft.com') || from.includes('family safety');
+}
 
 const $ = (s) => document.querySelector(s);
 const cfg = () => db.settings;
@@ -55,6 +62,18 @@ async function sync({ silent = false } = {}) {
     if (db.parserVersion !== PARSER_VERSION) resetMailData();
     const since = db.lastReceived && db.parserVersion === PARSER_VERSION ? new Date(new Date(db.lastReceived).getTime() - 14 * 86400000).toISOString() : FIRST_SYNC_FROM;
     const msgs = await graph.listMessages(token, cfg().folderId, since);
+    // Landen neue Berichte im Posteingang statt im gewählten Ordner (z. B. Regel greift nicht), dort mitsuchen
+    if (cfg().folderId !== 'inbox') {
+      const inboxSince = since || new Date(Date.now() - INBOX_DAYS * 86400000).toISOString();
+      try {
+        const seen = new Set(msgs.map(msgKey));
+        const inbox = (await graph.listMessages(token, 'inbox', inboxSince)).filter((m) => isFamilyReport(m) && !seen.has(msgKey(m)));
+        msgs.push(...inbox);
+        msgs.sort((a, b) => (a.receivedDateTime < b.receivedDateTime ? -1 : 1));
+      } catch (e) {
+        console.warn('Posteingang nicht lesbar', e);
+      }
+    }
     let neu = 0, dup = 0, unk = 0, other = 0, retried = 0;
     const child = (cfg().childName || '').trim().toLowerCase();
     for (const m of msgs) {
